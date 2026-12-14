@@ -113,6 +113,18 @@ class PriceStore:
             return None
         return sum(p for _, p in pts) / len(pts)
 
+    def cb_level_at(self, coin: str, start: float) -> Optional[float]:
+        """Coinbase price level at a window start, to rescale Coinbase onto the Polymarket open. Polymarket's open is the mean of the
+        minute before the start, so prefer that mean (>=5 ticks). A thinly traded coin may print fewer ticks: then the last
+        trade before the start is still its price, if it is not older than 3 minutes."""
+        m = self.cb_mean(coin, start - 60, start, min_pts=5)
+        if m:
+            return m
+        for t, p in reversed(self.cb.get(coin) or ()):
+            if t < start:
+                return p if start - t <= 180 else None
+        return None
+
     def cb_mean(self, coin: str, t0: float, t1: float, min_pts: int = 20) -> Optional[float]:
         return self.mean_between(self.cb.get(coin) or deque(), t0, t1, min_pts)
 

@@ -28,7 +28,10 @@ def _iso(unix: int) -> str:
 
 
 def parse_book(book: dict, ask_cap: float = 0.99) -> Dict[str, List[Level]]:
-    """{'asks': [(price,size)] best (lowest) first, 'bids': best (highest) first}. Asks above ask_cap are not real liquidity."""
+    """{'asks': [(price,size)] best (lowest) first, 'bids': best (highest) first, 'raw_best_ask': cheapest ask even above the cap}.
+    Asks above ask_cap are not real liquidity, but raw_best_ask lets the bot say WHY there is nothing to buy."""
+    raw_asks: List[float] = []
+
     def lv(name: str, cap: float) -> List[Level]:
         out = []
         for x in (book.get(name) or []):
@@ -36,10 +39,13 @@ def parse_book(book: dict, ask_cap: float = 0.99) -> Dict[str, List[Level]]:
                 p, s = float(x["price"]), float(x["size"])
             except (KeyError, TypeError, ValueError):
                 continue
+            if name == "asks" and 0 < p < 1.0 and s > 0:
+                raw_asks.append(p)
             if 0 < p <= cap and s > 0:
                 out.append((p, s))
         return out
-    return {"asks": sorted(lv("asks", ask_cap)), "bids": sorted(lv("bids", 1.0), reverse=True)}
+    asks, bids = sorted(lv("asks", ask_cap)), sorted(lv("bids", 1.0), reverse=True)
+    return {"asks": asks, "bids": bids, "raw_best_ask": min(raw_asks) if raw_asks else None}
 
 
 class PMClient:

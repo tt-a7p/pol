@@ -183,3 +183,37 @@ def test_daily_loss_limit_stops_new_trades(monkeypatch):
     assert eng.wallet.pnl_today() < -0.01
     why = eng.wallet.risk_block("BTC", "5m", "UP", start + 600)
     assert why is not None and "денний ліміт" in why
+
+
+def test_stale_block_reason_is_cleared_but_kept_in_the_log():
+    """A candidate blocked by price whose model gate later fails must not keep showing the old reason on the dashboard,
+    yet the skipped-signal log must still say why it was blocked."""
+    store, eng = make(FakePM(asks=[(0.99, 5000.0)]))
+    start = window_start()
+    tf = CFG.tfs["5m"]
+
+    def path(t):                                   # strong lead until second 150, then price falls back below the open
+        return price_path(t) if t < 150 else 100.0 * (1 - 3e-4)
+
+    async def go():
+        seen_reason_while_candidate = False
+        for t in range(0, 299):
+            now = start + t + 0.5
+            store.add_cl("BTC", now, path(t), live=True)
+            eng.process("BTC", tf, start, now)
+            await eng.drain()
+            w = eng.win[("BTC", "5m")]
+            if w.gate_ok and w.reason:
+                seen_reason_while_candidate = True
+        return seen_reason_while_candidate
+    assert asyncio.run(go()) is True                           # while it was a candidate the reason was shown
+    w = eng.win[("BTC", "5m")]
+    assert not w.gate_ok and w.reason == "" and "ціна" in w.block_log      # later: not shown, but remembered
+    store.add_twap("BTC", start + 300, 99.0)
+
+    async def finish():
+        eng.process("BTC", tf, start + 300, start + 300.5)
+        await eng.drain()
+    asyncio.run(finish())
+    sk = [r for r in eng.ledger.recs if r["status"] == "skipped"]
+    assert len(sk) == 1 and "ціна" in sk[0]["reason"]

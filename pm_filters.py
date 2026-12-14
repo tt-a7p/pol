@@ -90,7 +90,10 @@ def price_check(book: Optional[dict], p_eff: float, stake_hint: float, hist_wr: 
     asks = (book or {}).get("asks") or []
     bids = (book or {}).get("bids") or []
     if not asks:
-        out["block"], out["why"] = True, "немає книги ордерів або пропозицій"
+        raw = (book or {}).get("raw_best_ask")
+        out["block"] = True
+        out["why"] = (f"найкраща пропозиція {raw * 100:.1f}¢: результат майже вирішено, вигоди немає" if raw
+                      else "книга ордерів порожня або недоступна")
         return out
     ask = asks[0][0]
     bid = bids[0][0] if bids else None

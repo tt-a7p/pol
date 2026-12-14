@@ -210,6 +210,7 @@ async def _start(rt: Runtime):
         log.warning("DASHBOARD_PASSWORD is not set: the dashboard stays disabled (503) until you set it")
     if not CFG.pb_on:
         log.warning("POLYMARKET_API_* keys not set: using Coinbase only (not the settlement price; less accurate)")
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)      # the dashboard polls every 2 s: do not drown the logs
     await _restore(rt)
     spawn = lambda c: rt.tasks.append(asyncio.ensure_future(c))      # noqa: E731
     if CFG.pb_on:
@@ -218,6 +219,7 @@ async def _start(rt: Runtime):
         spawn(coinbase_loop(rt.store))
     spawn(rt.engine.run())
     spawn(rt.engine.verify_loop())
+    spawn(rt.engine.heartbeat_loop())
     spawn(_save_loop(rt))
     spawn(_keepalive(rt))
     if rt.tg is not None:

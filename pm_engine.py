@@ -51,7 +51,9 @@ class Win:
         self.signaled = False
         self.busy = False
         self.cand: Optional[dict] = None      # last candidate that passed the model gate
-        self.reason = ""                      # why the candidate is not traded (last filter that said no)
+        self.reason = ""                      # shown live: why the candidate is not traded right now
+        self.block_log = ""                   # last filter that said no in this window (kept for the skipped-signal log)
+        self.gate_ok = False                  # does the model gate pass at the moment (reason is only shown while it does)
         self.wallet_retry = 0.0
         self.state = "…"
         self.info: dict = {}
@@ -91,6 +93,13 @@ class Engine:
     def notify(self, text: str):
         if CFG.tg_on and self.tg is not None:
             self.spawn(self.tg.send(text))
+
+    @staticmethod
+    def _block(w: "Win", why: str):
+        """Record why a candidate was refused. It is always kept for the log; it is shown live only while the coin still passes the model gate."""
+        w.block_log = why
+        if w.gate_ok:
+            w.reason = why
 
     def paused(self, coin: str, now: float) -> str:
         if now < self.paused_until:
@@ -140,10 +149,10 @@ class Engine:
                 w.state, w.price = "чекаю open", px
                 return
             if w.cb_pre is None and now >= w.cb_pre_next:
-                w.cb_pre = self.store.cb_mean(coin, start - 60, start)
+                w.cb_pre = self.store.cb_level_at(coin, start)
                 w.cb_pre_next = now + 5.0
             if not w.cb_pre:
-                w.state, w.price = "немає бази Coinbase (потрібна хвилина даних до старту)", px
+                w.state, w.price = "немає бази Coinbase (бот не бачив цін цієї монети перед стартом вікна)", px
                 return
             adj = px * (w.open_px / w.cb_pre)
         w.price = adj
@@ -187,20 +196,25 @@ class Engine:
         if w.signaled:
             w.state = f"сигнал {w.cand['side']} подано" if w.cand else "сигнал подано"
             return
+        gate = None
         if t < tf.min_seconds:
-            w.state = f"розігрів до {int(tf.min_seconds)} с"
+            gate = f"розігрів до {int(tf.min_seconds)} с"
         elif t > tf.seconds - tf.end_guard:
-            w.state = "занадто пізно"
+            gate = "занадто пізно"
         elif lead_bps < CFG.min_lead_bps * tf.lead_scale:
-            w.state = f"відрив {lead_bps:.1f} bps замалий"
+            gate = f"відрив {lead_bps:.1f} bps замалий"
         elif ps["p_eff"] < CFG.min_p:
-            w.state = f"модель {ps['p_eff'] * 100:.0f}% < {CFG.min_p * 100:.0f}%"
+            gate = f"модель {ps['p_eff'] * 100:.0f}% < {CFG.min_p * 100:.0f}%"
+        w.gate_ok = gate is None
+        if gate is not None:
+            w.state, w.reason = gate, ""          # an old block reason must not hang on a coin that is no longer a candidate
         else:
             w.cand = {"side": side, "t": int(t), "lead_bps": round(lead_bps, 2), "z": round(ps["z"], 2),
                       "p_model": round(ps["p_eff"], 4), "price": adj, "open": w.open_px, "src": src}
             why = self.paused(coin, now)
             if why:
-                w.reason, w.state = why, f"кандидат {side}: {why}"
+                self._block(w, why)
+                w.state = f"кандидат {side}: {why}"
             elif w.busy or now < w.wallet_retry:
                 w.state = f"кандидат {side}: перевіряю…"
             else:
@@ -246,11 +260,11 @@ class Engine:
                     ref = (cbh[-1][1] / p0 - 1.0) * 1e4
             rv = rev_check(w.series, side, w.open_px, adj, t, tf, sigma, ref)
             if rv["block"]:
-                w.reason = rv["why"]
+                self._block(w, rv["why"])
                 return
             ac = acc_check(self.calib, tf, t, ps["z"])
             if ac["block"]:
-                w.reason = ac["why"]
+                self._block(w, ac["why"])
                 return
             cell = ac["cell"]
             hist_wr = cell["wr"] if cell and cell["n"] >= CFG.acc_min_n else None
@@ -261,7 +275,7 @@ class Engine:
                 hint = max(self.wallet.plan_stake(ask0, min(ps["p_eff"] - CFG.pc_haircut, hist_wr or 1.0)), CFG.min_stake_usd)
             pc = price_check(book, ps["p_eff"], hint, hist_wr)
             if pc["block"]:
-                w.reason = pc["why"]
+                self._block(w, pc["why"])
                 return
             await self._emit(coin, tf, w, side, ps, t, adj, pc, cell)
         finally:
@@ -277,7 +291,7 @@ class Engine:
         if tf.key in CFG.paper_tfs:
             pos, why = self.wallet.try_open(coin, tf.key, side, w.start, pc["asks"], pc["p_est"], now=time.time())
             if pos is None:
-                w.reason = f"гаманець: {why}"
+                self._block(w, f"гаманець: {why}")
                 w.wallet_retry = time.time() + 3.0
                 return
             rec["status"], rec["stake"] = "taken", round(pos["cost"], 2)
@@ -328,7 +342,7 @@ class Engine:
             c = w.cand
             self.ledger.add({"coin": coin, "tf": tf.key, "start": w.start, "side": c["side"], "t": c["t"], "lead_bps": c["lead_bps"],
                              "z": c["z"], "p_model": c["p_model"], "open": w.open_px, "price": c["price"], "src": c["src"],
-                             "status": "skipped", "reason": w.reason or "не пройшов фільтри", "stake": None})
+                             "status": "skipped", "reason": w.block_log or w.reason or "не пройшов фільтри", "stake": None})
         for r in self.ledger.settle(coin, tf.key, w.start, actual, fin):
             r["final_src"] = how
             pos = self.wallet.settle(coin, tf.key, w.start, actual)
@@ -409,6 +423,18 @@ class Engine:
                     await self.verify_cycle()
                 except Exception as e:      # noqa: BLE001
                     log.debug("verify_loop: %r", e)
+
+    async def heartbeat_loop(self):
+        """One readable line every 5 minutes in the Render logs (the per-request access log is silenced)."""
+        while True:
+            await asyncio.sleep(300)
+            rows = list(self.win.values())
+            priced = sum(1 for w in rows if w.price)
+            f = self.store.diag
+            log.info("alive: prices %d/%d · PolyBolt=%s Coinbase=%s · log %d · calibration %d · balance %.2f · open %d%s",
+                     priced, len(rows), "ok" if f["pb_authed"] else "no", "ok" if f["cb_connected"] else "no",
+                     len(self.ledger.recs), self.calib.total(), self.wallet.balance, len(self.wallet.open),
+                     (" · " + self.store.feed_problem()) if self.store.feed_problem() else "")
 
     # ------------------------------------------------------------------ persistence
     def snapshot(self) -> dict:

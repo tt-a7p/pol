@@ -4,7 +4,7 @@ import math
 import os
 from typing import Dict, List, Optional
 
-BUILD_TAG = "v2.0-paper"
+BUILD_TAG = "v2.1-paper"
 
 
 def _s(name: str, default: str = "") -> str:

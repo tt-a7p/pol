@@ -206,3 +206,29 @@ def test_token_never_reaches_scrubbed_errors(monkeypatch):
     monkeypatch.setattr(CFG, "tg_token", "SECRETTOKEN")
     from pm_telegram import scrub
     assert "SECRETTOKEN" not in scrub("failed https://api.telegram.org/botSECRETTOKEN/sendMessage")
+
+
+def test_book_message_explains_a_nearly_decided_market():
+    raw = {"asks": [{"price": "0.995", "size": "500"}, {"price": "0.999", "size": "900"}], "bids": [{"price": "0.99", "size": "10"}]}
+    b = parse_book(raw)
+    assert b["asks"] == [] and b["raw_best_ask"] == 0.995
+    r = price_check(b, 0.99, 20.0)
+    assert r["block"] and "майже вирішено" in r["why"] and "99.5" in r["why"]
+    empty = price_check({"asks": [], "bids": [], "raw_best_ask": None}, 0.99, 20.0)
+    assert empty["block"] and "порожня" in empty["why"]
+
+
+def test_coinbase_base_level_works_for_thinly_traded_coins():
+    st = PriceStore(["DOGE"])
+    start = 1_000_000.0
+    assert st.cb_level_at("DOGE", start) is None                       # nothing seen at all
+    for i, s in enumerate((-50, -30, -9)):                              # only 3 trades in the last minute (DOGE-like)
+        st.add_cb("DOGE", 0.0460 + i * 1e-5, now=start + s)
+    assert st.cb_level_at("DOGE", start) == pytest.approx(0.04602)    # falls back to the last trade
+    st2 = PriceStore(["DOGE"])
+    st2.add_cb("DOGE", 0.05, now=start - 400)                           # last trade too old to trust
+    assert st2.cb_level_at("DOGE", start) is None
+    st3 = PriceStore(["DOGE"])
+    for s in range(-58, 0, 5):                                          # enough ticks: use the 60 s mean like Polymarket's open
+        st3.add_cb("DOGE", 0.0470, now=start + s)
+    assert st3.cb_level_at("DOGE", start) == pytest.approx(0.0470)
