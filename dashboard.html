@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Polymarket · сигнальний бот</title>
+<meta name="color-scheme" content="light dark">
+<style>
+:root{--bg:#f6f7f9;--fg:#15181d;--mut:#667085;--line:#dfe3e8;--surf:#fff;--up:#0b7a53;--dn:#b42318;--warn:#a15c00;--acc:#1f4fd8}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1318;--fg:#e8ebef;--mut:#8b95a3;--line:#242b35;--surf:#151b22;--up:#3ccf91;--dn:#ff6b5e;--warn:#e8a33d;--acc:#7da2ff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+ padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);font-variant-numeric:tabular-nums}
+main{max-width:980px;margin:0 auto;padding:16px 14px 48px}
+h1{font-size:18px;margin:0 0 2px;font-weight:650}
+h2{font-size:14px;margin:26px 0 8px;font-weight:650;color:var(--mut)}
+.sub{color:var(--mut);font-size:13px}
+.bar{display:flex;flex-wrap:wrap;gap:6px 18px;margin:10px 0 0;font-size:13px}
+.ok{color:var(--up)}.bad{color:var(--dn)}.warn{color:var(--warn)}
+.wallet{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:14px;margin-top:16px;padding:14px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.wallet b{display:block;font-size:22px;font-weight:600}.wallet span{color:var(--mut);font-size:12.5px}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{border-collapse:collapse;width:100%;min-width:640px}
+th,td{padding:7px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-weight:550;color:var(--mut);font-size:12.5px}
+th:first-child,td:first-child,td.l,th.l{text-align:left}
+td.state{white-space:normal;min-width:200px;text-align:left;color:var(--mut);font-size:13px}
+.UP{color:var(--up)}.DOWN{color:var(--dn)}
+.pill{display:inline-block;padding:1px 7px;border-radius:9px;font-size:12px;border:1px solid var(--line);color:var(--mut)}
+.pill.taken{color:var(--acc);border-color:var(--acc)}
+details{margin-top:6px}summary{cursor:pointer;color:var(--acc);font-size:13.5px;padding:6px 0}
+button{font:inherit;font-size:13px;padding:6px 12px;border:1px solid var(--line);background:var(--surf);color:var(--fg);border-radius:6px;cursor:pointer}
+button:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.note{font-size:12.5px;color:var(--mut);margin-top:22px;max-width:70ch}
+</style>
+</head>
+<body>
+<main>
+ <h1>Polymarket · сигнальний бот</h1>
+ <div class="sub" id="meta">завантаження…</div>
+ <div class="bar" id="bar"></div>
+
+ <div class="wallet" id="wallet"></div>
+
+ <h2>Монети зараз</h2>
+ <div class="scroll"><table id="rows"><thead><tr>
+  <th>Монета</th><th>Ціна</th><th>Open</th><th>Відрив, bps</th><th>z</th><th>Модель</th><th>с</th><th class="l">Стан</th>
+ </tr></thead><tbody></tbody></table></div>
+
+ <h2>Останні сигнали</h2>
+ <div class="scroll"><table id="sigs"><thead><tr>
+  <th>Час</th><th class="l">Монета</th><th>Сторона</th><th>Статус</th><th>Модель</th><th>Ціна</th><th>Результат</th><th>P&amp;L</th><th class="l">Причина блоку</th>
+ </tr></thead><tbody></tbody></table></div>
+
+ <details><summary>Точність лідера за секундою і силою відриву (власна статистика)</summary>
+  <div class="scroll"><table id="cells"><thead><tr><th>Секунда</th><th>Відрив ≥ σ</th><th>n</th><th>Влучань</th><th>Нижня межа</th></tr></thead><tbody></tbody></table></div>
+ </details>
+ <details><summary>Чи чесна модель: що вона казала і що сталося</summary>
+  <div class="scroll"><table id="cal"><thead><tr><th>Модель від</th><th>n</th><th>Казала</th><th>Було</th></tr></thead><tbody></tbody></table></div>
+ </details>
+
+ <p style="margin-top:18px"><button id="pause">Пауза 30 хв</button> <button id="resume">Зняти паузу</button>
+  <a href="/api/history.csv" style="margin-left:10px;font-size:13px;color:var(--acc)">Журнал CSV</a></p>
+ <p class="note">Це віртуальна торгівля на реальних цінах і книзі ордерів. Реальних ордерів бот не надсилає. Високий відсоток влучань сам по собі нічого не доводить: важить, чи ціна входу менша за справжню ймовірність, тому дивіться на P&amp;L і нижню межу, а не лише на відсоток.</p>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const n=(v,d=2)=>v==null?'–':Number(v).toFixed(d);
+const pct=v=>v==null?'–':(v*100).toFixed(1)+'%';
+const money=v=>v==null?'–':(v<0?'−':'')+'$'+Math.abs(v).toFixed(2);
+const clock=t=>new Date(t*1000).toLocaleTimeString('uk-UA',{hour:'2-digit',minute:'2-digit'});
+async function j(u,o){const r=await fetch(u,o);if(!r.ok)throw new Error(r.status);return r.json()}
+function px(v){if(v==null)return'–';return v>=100?v.toFixed(2):v>=1?v.toFixed(4):v.toFixed(5)}
+async function status(){
+ try{
+  const s=await j('/api/status'),f=s.feeds,w=s.wallet,now=s.now;
+  $('#meta').textContent=`${s.build} · віртуальний режим · працює ${Math.floor(s.uptime/60)} хв`;
+  const feed=(t,ok)=>`<span class="${ok?'ok':'bad'}">${t}: ${ok?'ок':'немає'}</span>`;
+  let bar=feed('PolyBolt (Chainlink)',f.pb_authed)+feed('Coinbase',f.cb_connected);
+  if(s.feed_problem)bar+=`<span class="warn">${esc(s.feed_problem)}</span>`;
+  if(s.paused_until>now)bar+=`<span class="warn">пауза ще ${Math.round(s.paused_until-now)} с</span>`;
+  bar+=`<span class="sub">калібровка: ${s.calib_samples} вимірювань</span>`;
+  $('#bar').innerHTML=bar;
+  $('#wallet').innerHTML=[['Капітал',money(w.equity)],['P&L',money(w.pnl)],['Сьогодні',money(w.pnl_today)],['Готівка',money(w.balance)],['Відкрито',w.open.length]]
+   .map(([a,b])=>`<div><b>${b}</b><span>${a}</span></div>`).join('');
+  $('#rows tbody').innerHTML=s.rows.map(r=>`<tr><td>${esc(r.coin)} <span class="sub">${esc(r.tf)}</span></td><td>${px(r.price)}</td>
+   <td>${px(r.open)}${r.open&&!r.open_ok?' <span class="warn">?</span>':''}</td>
+   <td class="${r.side||''}">${r.lead_bps==null?'–':(r.side==='DOWN'?'−':'+')+n(r.lead_bps,1)}</td><td>${n(r.z,1)}</td><td>${pct(r.p)}</td><td>${r.t??'–'}</td>
+   <td class="state">${esc(r.signaled?r.state:(r.reason||r.state))}</td></tr>`).join('');
+ }catch(e){$('#meta').textContent='немає зв’язку з ботом ('+e.message+')'}
+}
+async function sigs(){
+ try{const a=await j('/api/signals');
+  $('#sigs tbody').innerHTML=a.map(r=>`<tr><td>${clock(r.ts)}</td><td class="l">${esc(r.coin)} <span class="sub">${esc(r.tf)}</span></td>
+   <td class="${r.side}">${r.side}</td><td><span class="pill ${r.status}">${esc({taken:'угода',skipped:'блок',signal:'сигнал'}[r.status]||r.status)}</span></td>
+   <td>${pct(r.p_model)}</td><td>${r.avg?Math.round(r.avg*100)+'¢':'–'}</td>
+   <td class="${r.result==='win'?'UP':r.result==='loss'?'DOWN':''}">${r.result?(r.result==='win'?'виграш':'програш')+(r.corrected?' *':''):'…'}</td>
+   <td>${r.pnl!=null?money(r.pnl):'–'}</td><td class="state">${esc(r.reason||'')}</td></tr>`).join('')||'<tr><td colspan="9" class="l sub">Сигналів ще не було.</td></tr>'}catch(e){}
+}
+async function tables(){
+ try{const c=await j('/api/cells');
+  $('#cells tbody').innerHTML=c.cells.map(r=>`<tr><td>${r.cp}</td><td>${r.band}</td><td>${r.n}</td><td>${pct(r.wr)}</td><td>${pct(r.lb)}</td></tr>`).join('')||'<tr><td colspan="5" class="l sub">Ще немає закритих вікон.</td></tr>';
+  $('#cal tbody').innerHTML=c.calibration.map(r=>`<tr><td>${pct(r.p_from)}</td><td>${r.n}</td><td>${pct(r.said)}</td><td>${pct(r.real)}</td></tr>`).join('')||'<tr><td colspan="4" class="l sub">Ще немає даних.</td></tr>'}catch(e){}
+}
+async function post(u){try{await j(u,{method:'POST',headers:{'X-Requested-With':'pmbot'}});status()}catch(e){alert('Помилка: '+e.message)}}
+$('#pause').onclick=()=>post('/api/pause?min=30');$('#resume').onclick=()=>post('/api/resume');
+status();sigs();tables();setInterval(status,2000);setInterval(sigs,8000);setInterval(tables,30000);
+</script>
+</body>
+</html>
