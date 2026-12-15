@@ -67,7 +67,7 @@ class Config:
         # --- price feed credentials (optional: without them Coinbase is used) ---
         self.pb_key = clean_cred(_s("POLYMARKET_API_KEY") or _s("CLOB_API_KEY"))
         self.pb_secret = clean_cred(_s("POLYMARKET_API_SECRET") or _s("CLOB_API_SECRET"))
-        self.pb_pass = clean_cred(_s("POLYMARKET_API_PASSPHRASE") or _s("CLOB_API_PASSPHRASE"))
+        self.pb_pass = clean_cred(_s("POLYMARKET_API_PASSPHRASE") or _s("POLYMARKET_PASSPHRASE") or _s("CLOB_API_PASSPHRASE"))
         self.pb_url = _s("POLYBOLT_URL", "wss://ws-live-v2.polymarket.com/ws")
         self.pb_on = bool(self.pb_key and self.pb_secret and self.pb_pass)
         self.cb_on = _b("COINBASE_FALLBACK", True)
