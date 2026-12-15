@@ -22,3 +22,11 @@ services:
         sync: false
       - key: POLYMARKET_API_PASSPHRASE
         sync: false
+      - key: MAKE_KEYS
+        value: "1"
+      - key: POLYMARKET_PRIVATE_KEY
+        sync: false
+      - key: POLYMARKET_SIGNATURE_TYPE
+        value: "0"
+      - key: POLYMARKET_FUNDER_ADDRESS
+        sync: false

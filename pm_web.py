@@ -223,6 +223,13 @@ async def _start(rt: Runtime):
             label, env_name or "missing", bool(cfg_value), len(cfg_value),
         )
     log.info("PolyBolt credential set complete: %s", CFG.pb_on)
+    if CFG.pb_make_keys:
+        if CFG.pb_key_setup == "derived_from_private_key":
+            log.info("PolyBolt CLOB credentials: derived successfully from wallet private key")
+        elif CFG.pb_key_setup_error:
+            log.error("PolyBolt automatic key derivation failed (%s); check wallet type, funder settings, and SDK/network access", CFG.pb_key_setup_error)
+        elif not CFG.pb_private_key_present:
+            log.error("MAKE_KEYS is enabled but POLYMARKET_PRIVATE_KEY is missing")
     if not CFG.pb_on:
         log.warning("POLYMARKET_API_* keys not set: using Coinbase only (not the settlement price; less accurate)")
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)      # the dashboard polls every 2 s: do not drown the logs

@@ -1,4 +1,4 @@
-# Polymarket · сигнальний бот (v2.2.1, віртуальний режим)
+# Polymarket · сигнальний бот (v2.2.2, віртуальний режим)
 
 Бот дивиться 5-хвилинні ринки «ціна піде вгору чи вниз» на Polymarket по 7 монетах, рахує ймовірність, фільтрує слабкі
 сигнали, **віртуально** торгує на реальних цінах і книзі ордерів та шле все в Telegram і на веб-панель.
@@ -15,7 +15,7 @@
 | Нове | калібровка «лідер на секунді X з відривом Y σ виграє у Z%» окремо від угод; журнал **заблокованих** сигналів з результатом (видно, чи фільтри допомагають); пароль обов'язковий |
 
 Свідомо **не** включено (не доведена користь або зайвий ризик): голоси «суддів» імпульсу, RSI/Bollinger/ATR/EMA,
-LightGBM, шари NO TRADE/SMART із першого бота, живу торгівлю, створення API-ключів із приватного ключа.
+LightGBM, шари NO TRADE/SMART із першого бота, живу торгівлю, реальну торгівлю.
 
 ## Як вирішується сигнал
 
@@ -53,9 +53,19 @@ Render розгортає з Git-репозиторію, тому архів т�
 |---|---|---|
 | `DASHBOARD_PASSWORD` | **так** | пароль до панелі (логін будь-який). Без нього панель вимкнена |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | ні, але бажано | сповіщення, команди і **резервна копія стану** |
-| `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_API_PASSPHRASE` | ні, але бажано | CLOB L2 credentials для PolyBolt (ціни-орієнтири) |
+| `MAKE_KEYS=1`, `POLYMARKET_PRIVATE_KEY` | так для автогенерації | автоматично створює/отримує CLOB credentials через офіційний SDK |
+| `POLYMARKET_SIGNATURE_TYPE` | `0` для EOA | тип підпису: 0 EOA, 1 email/proxy, 2 browser proxy |
+| `POLYMARKET_FUNDER_ADDRESS` | для типу 1 або 2 | адреса proxy/funder-гаманця |
+| `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_API_PASSPHRASE` | альтернатива | готова узгоджена трійка CLOB L2 credentials |
 
 Також підтримуються назви `POLYMARKET_CLOB_API_KEY`, `POLYMARKET_CLOB_API_SECRET`, `POLYMARKET_CLOB_API_PASSPHRASE` та `CLOB_API_KEY`, `CLOB_API_SECRET`, `CLOB_API_PASSPHRASE`. Якщо задано кілька варіантів, використовується перший непорожній у порядку пріоритету. Потрібна саме одна узгоджена трійка CLOB API credentials з одного гаманця: API key, secret і passphrase. Не використовуйте приватний ключ гаманця, seed phrase або пароль облікового запису. Значення секретів не виводяться в логи; у стартових логах видно лише назву змінної та довжину значення.
+
+
+### Автоматичне створення PolyBolt credentials (`MAKE_KEYS=1`)
+
+Якщо `MAKE_KEYS=1`, бот використовує `POLYMARKET_PRIVATE_KEY` та офіційний `py-clob-client`, щоб викликати `create_or_derive_api_creds()` на Polygon (chain id 137). Отримані `api_key`, `secret` і `passphrase` використовуються лише в пам’яті для PolyBolt і не записуються у файл та не виводяться в логи. За успіху логи містять `derived successfully`. Якщо derivation не вдався, причина в логах обмежується класом помилки, а Coinbase fallback залишається доступним.
+
+Для звичайного EOA/MetaMask гаманця використовуйте `POLYMARKET_SIGNATURE_TYPE=0`. Для proxy/email/browser wallets потрібні правильні `POLYMARKET_SIGNATURE_TYPE` (1 або 2) та `POLYMARKET_FUNDER_ADDRESS` — адреса гаманця, на якому знаходяться кошти. Не задавайте тип навмання. Якщо `MAKE_KEYS=1`, приватний ключ має належати саме signer-гаманцю вашого Polymarket акаунта.
 
 Якщо PolyBolt повертає `auth_invalid`, це означає, що сервер відхилив надіслану трійку. Саме оновлення коду не може зробити недійсну/змішану трійку дійсною: перевірте, що всі три значення взяті з одного CLOB API credential set та належать правильному Polygon-гаманцю. Після зміни Environment зробіть **Manual Deploy → Deploy latest commit**. До успішної авторизації бот продовжує працювати на Coinbase fallback, якщо він увімкнений.
 

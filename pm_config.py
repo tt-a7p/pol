@@ -4,7 +4,7 @@ import math
 import os
 from typing import Dict, List, Optional
 
-BUILD_TAG = "v2.2.1-paper"
+BUILD_TAG = "v2.2.2-paper"
 
 
 def _s(name: str, default: str = "") -> str:
@@ -87,7 +87,53 @@ class Config:
             "POLYMARKET_CLOB_API_PASSPHRASE", "POLYMARKET_API_PASSPHRASE",
             "POLYMARKET_PASSPHRASE", "CLOB_API_PASSPHRASE"
         )
+        self.pb_make_keys = _b("MAKE_KEYS", False)
+        self.pb_key_setup = "environment"
+        self.pb_key_setup_error = ""
+        self.pb_private_key_present = bool(_s("POLYMARKET_PRIVATE_KEY"))
         self.pb_url = _s("POLYBOLT_URL", "wss://ws-live-v2.polymarket.com/ws")
+
+        # MAKE_KEYS=1 means derive the L2 CLOB API key/secret/passphrase from
+        # the wallet's L1 private key using Polymarket's official Python SDK.
+        # Do this before starting the feed; never print or persist the secrets.
+        if self.pb_make_keys and self.pb_private_key_present:
+            try:
+                private_key = clean_cred(_s("POLYMARKET_PRIVATE_KEY"))
+                if private_key.startswith("0x"):
+                    raw_key = private_key[2:]
+                else:
+                    raw_key = private_key
+                if len(raw_key) != 64 or any(c not in "0123456789abcdefABCDEF" for c in raw_key):
+                    raise ValueError("POLYMARKET_PRIVATE_KEY must be a 32-byte hex key")
+
+                signature_type = _i("POLYMARKET_SIGNATURE_TYPE", 0, 0, 2)
+                funder = clean_cred(_s("POLYMARKET_FUNDER_ADDRESS"))
+                if signature_type in (1, 2) and not funder:
+                    raise ValueError("POLYMARKET_FUNDER_ADDRESS is required for signature type 1 or 2")
+
+                from py_clob_client.client import ClobClient
+
+                client = ClobClient(
+                    "https://clob.polymarket.com",
+                    key=private_key if private_key.startswith("0x") else "0x" + private_key,
+                    chain_id=137,
+                    signature_type=signature_type,
+                    funder=funder or None,
+                )
+                creds = client.create_or_derive_api_creds()
+                key = getattr(creds, "api_key", None) or getattr(creds, "apiKey", None)
+                secret = getattr(creds, "api_secret", None) or getattr(creds, "secret", None)
+                passphrase = getattr(creds, "api_passphrase", None) or getattr(creds, "passphrase", None)
+                if not all(isinstance(v, str) and v for v in (key, secret, passphrase)):
+                    raise RuntimeError("Polymarket SDK returned an incomplete credential set")
+                self.pb_key, self.pb_secret, self.pb_pass = key, secret, passphrase
+                self.pb_key_env = self.pb_secret_env = self.pb_pass_env = "derived_from_private_key"
+                self.pb_key_setup = "derived_from_private_key"
+            except Exception as exc:  # noqa: BLE001 - keep Coinbase fallback available
+                # Only the exception class is retained: SDK/network exceptions can
+                # sometimes include request data. Never expose wallet material.
+                self.pb_key_setup_error = type(exc).__name__
+
         self.pb_on = bool(self.pb_key and self.pb_secret and self.pb_pass)
         self.cb_on = _b("COINBASE_FALLBACK", True)
         self.cb_url = _s("COINBASE_WS_URL", "wss://ws-feed.exchange.coinbase.com")
@@ -160,6 +206,7 @@ class Config:
             "min_p": self.min_p, "acc_gate": self.acc_on, "acc_min_lb": self.acc_min_lb, "price_control": self.pc_on,
             "pc_min_ev_c": self.pc_min_ev_c, "kelly_fraction": self.kelly_fraction, "polybolt": self.pb_on,
             "coinbase_fallback": self.cb_on, "telegram": self.tg_on,
+            "polybolt_key_setup": self.pb_key_setup,
         }
 
 
