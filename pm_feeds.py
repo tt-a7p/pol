@@ -210,54 +210,24 @@ async def _pb_session(store: PriceStore):
     async with websockets.connect(CFG.pb_url, open_timeout=10, close_timeout=5) as ws:
         d = store.diag
         d["pb_connected"], d["pb_authed"], d["pb_error"] = True, False, None
-
-        # Match the PolyBolt auth payload used by Terminal-v1:
-        # only the three Polymarket CLOB API credentials, nested under "auth".
-        # A separate Chainlink API key is not part of this auth message.
-        auth_message = {
-            "op": "auth",
-            "rid": "a1",
-            "auth": {
-                "apiKey": CFG.pb_key,
-                "secret": CFG.pb_secret,
-                "passphrase": CFG.pb_pass,
-            },
-        }
-        await ws.send(json.dumps(auth_message))
-
-        deadline = time.monotonic() + 15.0
+        await ws.send(json.dumps({"op": "auth", "rid": "a1",
+                                  "auth": {"apiKey": CFG.pb_key, "secret": CFG.pb_secret, "passphrase": CFG.pb_pass}}))
+        deadline = time.monotonic() + 15
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RuntimeError("PolyBolt auth timeout: no authed response within 15s")
-            try:
-                raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
-            except asyncio.TimeoutError as exc:
-                raise RuntimeError("PolyBolt auth timeout: no authed response within 15s") from exc
-
-            try:
-                message = json.loads(raw)
-            except (TypeError, ValueError) as exc:
-                raise RuntimeError("PolyBolt returned invalid JSON during authentication") from exc
-
-            if not isinstance(message, dict):
-                continue
-            if message.get("op") == "authed":
+            raw = await asyncio.wait_for(ws.recv(), timeout=max(0.5, deadline - time.monotonic()))
+            m = json.loads(raw)
+            if m.get("op") == "authed":
                 break
-            if message.get("op") == "error":
-                code = _scrub(str(message.get("code") or "unknown")[:120])
-                raise RuntimeError(f"PolyBolt auth refused: {code}")
-
+            if m.get("op") == "error":
+                raise RuntimeError(f"PolyBolt auth refused: {m.get('code')}")
         d["pb_authed"] = True
         subs = []
         for coin in store.coins:
             c = coin.lower()
             subs.append({"channel": "price.crypto.twap", "filter": {"symbol": c + "usd", "window_seconds": 60}})
             subs.append({"channel": "price.crypto", "filter": {"symbol": c + "usd", "provider": "chainlink"}})
-
         await ws.send(json.dumps({"op": "subscribe", "rid": "s1", "subscriptions": subs[:64]}))
-        log.info("PolyBolt authenticated; requested %d subscriptions", min(len(subs), 64))
-
+        log.info("PolyBolt authenticated, %d subscriptions", len(subs))
         last = time.monotonic()
         while True:
             try:
@@ -266,35 +236,14 @@ async def _pb_session(store: PriceStore):
                 if time.monotonic() - last > 45:
                     raise RuntimeError("PolyBolt silent for 45s")
                 continue
-
             last = time.monotonic()
             d["pb_msgs"] += 1
-            try:
-                message = json.loads(raw)
-            except (TypeError, ValueError):
-                log.warning("PolyBolt sent a non-JSON frame after authentication")
-                continue
-            if not isinstance(message, dict):
-                continue
-
-            op = message.get("op")
-            if op == "error":
-                d["pb_error"] = _scrub(str(message.get("code") or message)[:120])
+            m = json.loads(raw)
+            if m.get("op") == "error":
+                d["pb_error"] = _scrub(str(m.get("code") or m)[:120])
                 log.warning("PolyBolt error: %s", d["pb_error"])
                 continue
-            if op == "subscribed":
-                log.info(
-                    "PolyBolt subscription accepted: channel=%s provider=%s rid=%s",
-                    message.get("channel"),
-                    message.get("provider"),
-                    message.get("rid"),
-                )
-                continue
-            if op == "authed":
-                log.info("PolyBolt authentication accepted")
-                continue
-
-            parse_pb(store, message)
+            parse_pb(store, m)
 
 
 def _scrub(text: str) -> str:

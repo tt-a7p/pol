@@ -212,6 +212,18 @@ async def _start(rt: Runtime):
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if not CFG.dashboard_password and not CFG.allow_no_password:
         log.warning("DASHBOARD_PASSWORD is not set: the dashboard stays disabled (503) until you set it")
+    # Safe credential diagnostics: never log credential contents or reversible values.
+    for env_name, cfg_value in (
+        ("POLYMARKET_API_KEY", CFG.pb_key),
+        ("POLYMARKET_API_SECRET", CFG.pb_secret),
+        ("POLYMARKET_API_PASSPHRASE", CFG.pb_pass),
+    ):
+        raw_value = os.getenv(env_name) or ""
+        log.info(
+            "PolyBolt env check: %s present=%s raw_len=%d cleaned_len=%d",
+            env_name, bool(raw_value.strip()), len(raw_value), len(cfg_value),
+        )
+    log.info("PolyBolt credential set complete: %s", CFG.pb_on)
     if not CFG.pb_on:
         log.warning("POLYMARKET_API_* keys not set: using Coinbase only (not the settlement price; less accurate)")
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)      # the dashboard polls every 2 s: do not drown the logs
