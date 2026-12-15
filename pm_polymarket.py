@@ -54,7 +54,7 @@ class PMClient:
         self._cool_until = 0.0
         self._meta: Dict[str, Dict[str, str]] = {}
         self._books: Dict[str, Tuple[float, Dict[str, List[Level]]]] = {}
-        self.diag = {"open_ok": 0, "open_miss": 0, "rate_limited": 0, "book_ok": 0, "book_err": 0, "meta_err": 0}
+        self.diag = {"open_ok": 0, "open_miss": 0, "rate_limited": 0, "book_ok": 0, "book_empty": 0, "book_err": 0, "meta_err": 0, "no_tokens": 0}
 
     async def aclose(self):
         await self.http.aclose()
@@ -139,6 +139,8 @@ class PMClient:
             log.debug("book %s: %r", token[:8], e)
             return None
         self.diag["book_ok"] += 1
+        if res is not None and not res["asks"]:
+            self.diag["book_empty"] += 1
         self._books[token] = (time.monotonic(), res)
         if len(self._books) > 300:
             for k, _ in sorted(self._books.items(), key=lambda kv: kv[1][0])[:150]:
@@ -148,6 +150,7 @@ class PMClient:
     async def side_book(self, coin: str, tf: TF, start: int, side: str, ttl: float = 1.0):
         toks = await self.tokens(coin, tf, start)
         if not toks:
+            self.diag["no_tokens"] += 1
             return None
         return await self.book(toks[side], ttl)
 

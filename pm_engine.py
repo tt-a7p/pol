@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Tuple
 
 from pm_config import BUILD_TAG, CFG, TF
 from pm_feeds import CB_PRODUCTS, PriceStore
-from pm_mathx import prob_side, realized_sigma
+from pm_mathx import fee_per_share, prob_side, realized_sigma
 from pm_paper import Wallet
 from pm_polymarket import PMClient
 from pm_filters import acc_check, jump_check, price_check, rev_check
@@ -54,6 +54,12 @@ class Win:
         self.reason = ""                      # shown live: why the candidate is not traded right now
         self.block_log = ""                   # last filter that said no in this window (kept for the skipped-signal log)
         self.gate_ok = False                  # does the model gate pass at the moment (reason is only shown while it does)
+        self.first_cand: Optional[dict] = None   # the FIRST moment the model approved: what a trade would have looked like
+        self.first_block = ""                 # why it was not traded at that moment
+        self.first_logged = False
+        self.first_ask: Optional[float] = None   # cheapest offer at that moment (None = nothing to buy or no data)
+        self.first_ask_side = ""
+        self.first_book = ""                  # "ok" | "fail"
         self.wallet_retry = 0.0
         self.state = "…"
         self.info: dict = {}
@@ -98,6 +104,8 @@ class Engine:
     def _block(w: "Win", why: str):
         """Record why a candidate was refused. It is always kept for the log; it is shown live only while the coin still passes the model gate."""
         w.block_log = why
+        if not w.first_block:
+            w.first_block = why
         if w.gate_ok:
             w.reason = why
 
@@ -211,6 +219,8 @@ class Engine:
         else:
             w.cand = {"side": side, "t": int(t), "lead_bps": round(lead_bps, 2), "z": round(ps["z"], 2),
                       "p_model": round(ps["p_eff"], 4), "price": adj, "open": w.open_px, "src": src}
+            if w.first_cand is None:
+                w.first_cand = dict(w.cand)
             why = self.paused(coin, now)
             if why:
                 self._block(w, why)
@@ -252,6 +262,13 @@ class Engine:
     # ------------------------------------------------------------------ candidate -> signal
     async def evaluate(self, coin: str, tf: TF, w: Win, side: str, ps: dict, t: float, adj: float, sigma: float, now: float):
         try:
+            if not w.first_logged and w.first_cand and w.first_cand["side"] == side:
+                w.first_logged = True
+                b0 = await self.pm.side_book(coin, tf, w.start, side, CFG.book_ttl)
+                w.first_book = "fail" if b0 is None else "ok"
+                w.first_ask_side = side
+                if b0 is not None:
+                    w.first_ask = b0["asks"][0][0] if b0.get("asks") else b0.get("raw_best_ask")
             ref = None
             cbh = self.store.cb.get(coin)
             if cbh and w.src == "chainlink":
@@ -338,13 +355,18 @@ class Engine:
         actual = "UP" if fin >= w.open_px else "DOWN"
         for cp, z, p_eff, side in w.pending:
             self.calib.add(tf.key, cp, z, p_eff, side == actual)
-        if not w.signaled and w.cand:
-            c = w.cand
+        if not w.signaled and w.first_cand:
+            c = w.first_cand
+            ask = w.first_ask if w.first_ask_side == c["side"] else None
             self.ledger.add({"coin": coin, "tf": tf.key, "start": w.start, "side": c["side"], "t": c["t"], "lead_bps": c["lead_bps"],
                              "z": c["z"], "p_model": c["p_model"], "open": w.open_px, "price": c["price"], "src": c["src"],
-                             "status": "skipped", "reason": w.block_log or w.reason or "не пройшов фільтри", "stake": None})
+                             "ask": ask, "book_first": w.first_book or None, "status": "skipped",
+                             "reason": w.first_block or "не пройшов фільтри", "last_reason": w.block_log or "", "stake": None})
         for r in self.ledger.settle(coin, tf.key, w.start, actual, fin):
             r["final_src"] = how
+            if r.get("status") == "skipped" and r.get("ask") and 0 < r["ask"] < 1:
+                fee = fee_per_share(r["ask"], CFG.fee_rate)
+                r["hyp_c"] = round(((1.0 - r["ask"]) - fee if r["result"] == "win" else -r["ask"] - fee) * 100.0, 2)
             pos = self.wallet.settle(coin, tf.key, w.start, actual)
             if pos is not None:
                 r["pnl"] = round(pos["pnl"], 4)
@@ -431,8 +453,10 @@ class Engine:
             rows = list(self.win.values())
             priced = sum(1 for w in rows if w.price)
             f = self.store.diag
-            log.info("alive: prices %d/%d · PolyBolt=%s Coinbase=%s · log %d · calibration %d · balance %.2f · open %d%s",
+            d = self.pm.diag
+            log.info("alive: prices %d/%d · PolyBolt=%s Coinbase=%s · books ok %s empty %s failed %s · log %d · calibration %d · balance %.2f · open %d%s",
                      priced, len(rows), "ok" if f["pb_authed"] else "no", "ok" if f["cb_connected"] else "no",
+                     d.get("book_ok", 0), d.get("book_empty", 0), d.get("book_err", 0) + d.get("no_tokens", 0),
                      len(self.ledger.recs), self.calib.total(), self.wallet.balance, len(self.wallet.open),
                      (" · " + self.store.feed_problem()) if self.store.feed_problem() else "")
 
@@ -488,9 +512,54 @@ class Engine:
                        + (f" · t-стат {rr['t_stat']:.1f}" if rr.get("t_stat") is not None else ""))
         return "\n".join(out)
 
+    @staticmethod
+    def block_category(reason: str) -> str:
+        r = str(reason or "")
+        if r.startswith("ризик розвороту"):
+            return "розворот"
+        if "ринок не згоден" in r:
+            return "ринок не згоден з моделлю"
+        if "не вдалося отримати" in r:
+            return "книга недоступна (збій)"
+        if "продавців немає" in r or "найкраща пропозиція" in r:
+            return "ринок вирішений (нема що купити)"
+        if r.startswith("ціна:"):
+            return "ціна / очікуваний прибуток"
+        if "accuracy" in r:
+            return "accuracy gate"
+        if r.startswith("гаманець"):
+            return "гаманець (ліміти)"
+        if "пауза" in r or "стрибок" in r:
+            return "пауза / стрибок"
+        return "інше"
+
+    def filters_report(self) -> List[dict]:
+        """For every filter: how many first-moment signals it stopped, how many of them would have won, and, where the offer price
+        is known, what buying one share at that price would have earned on average (cents, fee included)."""
+        agg: Dict[str, dict] = {}
+        for r in self.ledger.recs:
+            if r.get("status") != "skipped" or r.get("result") not in ("win", "loss"):
+                continue
+            if "book_first" not in r:        # records from before v2.2 hold the LAST second of the window: biased, left out
+                continue
+            a = agg.setdefault(self.block_category(r.get("reason")), {"n": 0, "wins": 0, "priced": 0, "hyp": 0.0, "ask_sum": 0.0})
+            a["n"] += 1
+            a["wins"] += 1 if r["result"] == "win" else 0
+            if r.get("hyp_c") is not None:
+                a["priced"] += 1
+                a["hyp"] += r["hyp_c"]
+                a["ask_sum"] += r["ask"]
+        out = []
+        for k, a in sorted(agg.items(), key=lambda kv: -kv[1]["n"]):
+            out.append({"filter": k, "n": a["n"], "wins": a["wins"], "wr": a["wins"] / a["n"], "priced": a["priced"],
+                        "avg_ask": (a["ask_sum"] / a["priced"]) if a["priced"] else None,
+                        "hyp_c": (a["hyp"] / a["priced"]) if a["priced"] else None})
+        return out
+
     def csv_history(self) -> bytes:
         cols = ["id", "ts", "coin", "tf", "start", "side", "t", "lead_bps", "z", "p_model", "open", "price", "ask", "avg", "ev_c",
-                "p_est", "status", "reason", "stake", "result", "actual", "official", "pnl", "final", "final_src", "corrected"]
+                "p_est", "status", "reason", "last_reason", "book_first", "hyp_c", "stake", "result", "actual", "official", "pnl", "final",
+                "final_src", "corrected"]
         buf = io.StringIO()
         wr = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
         wr.writeheader()
@@ -504,7 +573,7 @@ class Engine:
     async def command(self, cmd: str, args: List[str], chat: str) -> Optional[str]:
         if cmd in ("/start", "/help"):
             return ("Команди:\n/status стан і фіди\n/stats результати\n/risk ризик-звіт\n/cells таблиця точності\n"
-                    "/signals останні сигнали\n/history CSV з журналом\n/pause [хв] пауза входів\n/resume зняти паузу\n/backup зберегти стан зараз")
+                    "/signals останні сигнали\n/filters що блокують фільтри\n/history CSV з журналом\n/pause [хв] пауза входів\n/resume зняти паузу\n/backup зберегти стан зараз")
         if cmd == "/status":
             s = self.status()
             f = s["feeds"]
@@ -534,6 +603,15 @@ class Engine:
             return "\n".join(f"{r['coin']} {r['side']} {r['tf']} · {r['status']} · "
                              f"{r.get('result') or '…'}" + (f" {r['pnl']:+.2f}$" if r.get("pnl") is not None else "")
                              + (f" · {r['reason'][:70]}" if r.get("reason") else "") for r in rs)
+        if cmd == "/filters":
+            rows = self.filters_report()
+            if not rows:
+                return "Заблокованих сигналів із результатом ще немає."
+            lines = ["Що блокують фільтри (перший момент сигналу): кількість · влучило · середня ціна · що дала б покупка, ¢/акцію"]
+            for r in rows:
+                price = f" · {r['avg_ask'] * 100:.0f}¢ · {r['hyp_c']:+.1f}¢" if r["hyp_c"] is not None else " · ціна невідома"
+                lines.append(f"{r['filter']}: {r['n']} · {r['wr'] * 100:.0f}%{price}")
+            return "\n".join(lines)
         if cmd == "/history":
             if self.tg:
                 await self.tg.send_document(chat, "signals.csv", self.csv_history(), f"{len(self.ledger.recs)} записів")

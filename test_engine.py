@@ -11,7 +11,8 @@ from pm_feeds import PriceStore
 
 class FakePM:
     def __init__(self, open_px=100.0, asks=None, official=None):
-        self.open_px, self.asks, self.official = open_px, asks or [(0.80, 5000.0)], official
+        self.open_px, self.asks, self.official = open_px, asks if asks is not None else [(0.80, 5000.0)], official
+        self.fail = False                 # simulate a failed order-book request
         self.diag = {}
 
     async def open_price(self, coin, tf, start):
@@ -21,7 +22,10 @@ class FakePM:
         return None
 
     async def side_book(self, coin, tf, start, side, ttl=1.0):
-        return {"asks": list(self.asks), "bids": [(self.asks[0][0] - 0.01, 5000.0)]}
+        if self.fail:
+            return None
+        bids = [(self.asks[0][0] - 0.01, 5000.0)] if self.asks else []
+        return {"asks": list(self.asks), "bids": bids, "raw_best_ask": None}
 
     async def official_outcome(self, coin, tf, start):
         return self.official
@@ -36,6 +40,7 @@ def cfg(monkeypatch):
     monkeypatch.setattr(CFG, "tg_on", False)
     monkeypatch.setattr(CFG, "acc_strict", False)
     monkeypatch.setattr(CFG, "coins", ["BTC"])
+    monkeypatch.setattr(CFG, "pc_max_gap", 0.0)          # the old scenarios buy at 80c with a ~99% model; the gap guard has its own tests
 
 
 def window_start():
@@ -217,3 +222,77 @@ def test_stale_block_reason_is_cleared_but_kept_in_the_log():
     asyncio.run(finish())
     sk = [r for r in eng.ledger.recs if r["status"] == "skipped"]
     assert len(sk) == 1 and "ціна" in sk[0]["reason"]
+
+
+def _drive(store, eng, start, until=299, hook=None, path=price_path, end_twap=101.0):
+    """Run one window second by second; hook(t) may change the fake exchange mid-window; then roll into the next window."""
+    tf = CFG.tfs["5m"]
+
+    async def go():
+        for t in range(0, until):
+            if hook:
+                hook(t)
+            now = start + t + 0.5
+            store.add_cl("BTC", now, path(t), live=True)
+            eng.process("BTC", tf, start, now)
+            await eng.drain()
+        store.add_twap("BTC", start + 300, end_twap)
+        eng.process("BTC", tf, start + 300, start + 300.5)
+        await eng.drain()
+    asyncio.run(go())
+
+
+def test_market_disagreement_guard_blocks_a_big_gap(monkeypatch):
+    monkeypatch.setattr(CFG, "pc_max_gap", 0.10)
+    store, eng = make(FakePM(asks=[(0.80, 5000.0)]))            # model ~99.5%, market asks 80c: the market disagrees
+    _drive(store, eng, window_start())
+    assert not [r for r in eng.ledger.recs if r["status"] == "taken"] and eng.wallet.balance == CFG.deposit
+    sk = [r for r in eng.ledger.recs if r["status"] == "skipped"]
+    assert len(sk) == 1 and "ринок не згоден" in sk[0]["reason"] and sk[0]["ask"] == 0.80
+    assert sk[0]["hyp_c"] == pytest.approx((0.20 - 0.25 * (0.8 * 0.2) ** 2) * 100, abs=0.05)     # what buying would have earned
+
+
+def test_guard_lets_an_agreeing_market_through(monkeypatch):
+    monkeypatch.setattr(CFG, "pc_max_gap", 0.10)
+    store, eng = make(FakePM(asks=[(0.95, 5000.0)]))
+    _drive(store, eng, window_start())
+    assert len([r for r in eng.ledger.recs if r["status"] == "taken"]) == 1
+
+
+def test_skipped_log_keeps_the_first_candidate_moment_not_the_last():
+    pm = FakePM(asks=[(0.99, 5000.0)])                           # too expensive at first ...
+    store, eng = make(pm)
+    start = window_start()
+    _drive(store, eng, start, hook=lambda t: setattr(pm, "asks", []) if t == 200 else None)     # ... and later nobody sells at all
+    sk = [r for r in eng.ledger.recs if r["status"] == "skipped"]
+    assert len(sk) == 1
+    r = sk[0]
+    assert r["t"] < 120, r["t"]                                  # the first moment (not second ~291)
+    assert "ціна" in r["reason"] and r["ask"] == 0.99
+    assert "продавців немає" in r["last_reason"]                 # the later state is kept separately
+    assert r["hyp_c"] is not None and r["book_first"] == "ok"
+
+
+def test_failed_book_request_is_a_failure_not_an_empty_market():
+    pm = FakePM()
+    pm.fail = True
+    store, eng = make(pm)
+    _drive(store, eng, window_start())
+    sk = [r for r in eng.ledger.recs if r["status"] == "skipped"]
+    assert len(sk) == 1 and "не вдалося отримати" in sk[0]["reason"] and sk[0]["book_first"] == "fail"
+    assert sk[0]["ask"] is None and "hyp_c" not in sk[0]
+
+
+def test_filters_report_groups_by_filter(monkeypatch):
+    monkeypatch.setattr(CFG, "pc_max_gap", 0.10)
+    store, eng = make(FakePM(asks=[(0.80, 5000.0)]))
+    _drive(store, eng, window_start())
+    eng.ledger.add({"coin": "BTC", "tf": "5m", "start": 1, "side": "UP", "status": "skipped", "result": "win",
+                    "reason": "книга ордерів порожня або недоступна"})        # old-format record: must not enter the report
+    rep = {r["filter"]: r for r in eng.filters_report()}
+    assert "інше" not in rep and sum(r["n"] for r in rep.values()) == 1
+    g = rep["ринок не згоден з моделлю"]
+    assert g["n"] == 1 and g["wins"] == 1 and g["priced"] == 1 and g["hyp_c"] > 19
+    assert Engine.block_category("продавців немає: ринок майже вирішений") == "ринок вирішений (нема що купити)"
+    assert Engine.block_category("книгу ордерів не вдалося отримати (збій запиту)") == "книга недоступна (збій)"
+    assert Engine.block_category("ризик розвороту: x") == "розворот"

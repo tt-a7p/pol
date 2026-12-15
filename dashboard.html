@@ -55,6 +55,9 @@ button:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-
  <details><summary>Точність лідера за секундою і силою відриву (власна статистика)</summary>
   <div class="scroll"><table id="cells"><thead><tr><th>Секунда</th><th>Відрив ≥ σ</th><th>n</th><th>Влучань</th><th>Нижня межа</th></tr></thead><tbody></tbody></table></div>
  </details>
+ <details><summary>Що блокують фільтри (перший момент сигналу) і що дала б покупка</summary>
+  <div class="scroll"><table id="flt"><thead><tr><th class="l">Фільтр</th><th>Сигналів</th><th>Влучило</th><th>Сер. ціна</th><th>¢ на акцію</th></tr></thead><tbody></tbody></table></div>
+ </details>
  <details><summary>Чи чесна модель: що вона казала і що сталося</summary>
   <div class="scroll"><table id="cal"><thead><tr><th>Модель від</th><th>n</th><th>Казала</th><th>Було</th></tr></thead><tbody></tbody></table></div>
  </details>
@@ -81,6 +84,8 @@ async function status(){
   if(s.feed_problem)bar+=`<span class="warn">${esc(s.feed_problem)}</span>`;
   if(s.paused_until>now)bar+=`<span class="warn">пауза ще ${Math.round(s.paused_until-now)} с</span>`;
   bar+=`<span class="sub">калібровка: ${s.calib_samples} вимірювань</span>`;
+  const pm=s.pm||{},bf=(pm.book_err||0)+(pm.no_tokens||0);
+  bar+=`<span class="${bf>0?'warn':'sub'}">книги ордерів: ${pm.book_ok||0} ок · ${pm.book_empty||0} без продавців · ${bf} збоїв</span>`;
   $('#bar').innerHTML=bar;
   $('#wallet').innerHTML=[['Капітал',money(w.equity)],['P&L',money(w.pnl)],['Сьогодні',money(w.pnl_today)],['Готівка',money(w.balance)],['Відкрито',w.open.length]]
    .map(([a,b])=>`<div><b>${b}</b><span>${a}</span></div>`).join('');
@@ -94,7 +99,7 @@ async function sigs(){
  try{const a=await j('/api/signals');
   $('#sigs tbody').innerHTML=a.map(r=>`<tr><td>${clock(r.ts)}</td><td class="l">${esc(r.coin)} <span class="sub">${esc(r.tf)}</span></td>
    <td class="${r.side}">${r.side}</td><td><span class="pill ${r.status}">${esc({taken:'угода',skipped:'блок',signal:'сигнал'}[r.status]||r.status)}</span></td>
-   <td>${pct(r.p_model)}</td><td>${r.avg?Math.round(r.avg*100)+'¢':'–'}</td>
+   <td>${pct(r.p_model)}</td><td>${(r.avg||r.ask)?Math.round((r.avg||r.ask)*100)+'¢':'–'}</td>
    <td class="${r.result==='win'?'UP':r.result==='loss'?'DOWN':''}">${r.result?(r.result==='win'?'виграш':'програш')+(r.corrected?' *':''):'…'}</td>
    <td>${r.pnl!=null?money(r.pnl):'–'}</td><td class="state">${esc(r.reason||'')}</td></tr>`).join('')||'<tr><td colspan="9" class="l sub">Сигналів ще не було.</td></tr>'}catch(e){}
 }
@@ -103,9 +108,14 @@ async function tables(){
   $('#cells tbody').innerHTML=c.cells.map(r=>`<tr><td>${r.cp}</td><td>${r.band}</td><td>${r.n}</td><td>${pct(r.wr)}</td><td>${pct(r.lb)}</td></tr>`).join('')||'<tr><td colspan="5" class="l sub">Ще немає закритих вікон.</td></tr>';
   $('#cal tbody').innerHTML=c.calibration.map(r=>`<tr><td>${pct(r.p_from)}</td><td>${r.n}</td><td>${pct(r.said)}</td><td>${pct(r.real)}</td></tr>`).join('')||'<tr><td colspan="4" class="l sub">Ще немає даних.</td></tr>'}catch(e){}
 }
+async function filt(){
+ try{const a=await j('/api/filters');
+  $('#flt tbody').innerHTML=a.map(r=>`<tr><td class="l">${esc(r.filter)}</td><td>${r.n}</td><td>${pct(r.wr)}</td>
+   <td>${r.avg_ask==null?'–':Math.round(r.avg_ask*100)+'¢'}</td><td class="${r.hyp_c>0?'UP':r.hyp_c<0?'DOWN':''}">${r.hyp_c==null?'–':(r.hyp_c>0?'+':'')+n(r.hyp_c,1)}</td></tr>`).join('')||'<tr><td colspan="5" class="l sub">Ще немає даних.</td></tr>'}catch(e){}
+}
 async function post(u){try{await j(u,{method:'POST',headers:{'X-Requested-With':'pmbot'}});status()}catch(e){alert('Помилка: '+e.message)}}
 $('#pause').onclick=()=>post('/api/pause?min=30');$('#resume').onclick=()=>post('/api/resume');
-status();sigs();tables();setInterval(status,2000);setInterval(sigs,8000);setInterval(tables,30000);
+status();sigs();tables();filt();setInterval(status,2000);setInterval(sigs,8000);setInterval(tables,30000);setInterval(filt,30000);
 </script>
 </body>
 </html>

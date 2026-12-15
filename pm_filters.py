@@ -87,13 +87,16 @@ def price_check(book: Optional[dict], p_eff: float, stake_hint: float, hist_wr: 
     """Is the price worth it? Edge = (probability we trust) - (average fill price) - fee. The probability we trust is the model
     value minus a haircut, and never above what our own history measured in this situation."""
     out = {"block": False, "why": "", "ok_data": False}
-    asks = (book or {}).get("asks") or []
-    bids = (book or {}).get("bids") or []
+    if book is None:                       # the request failed or the market was not found: a data problem, not a market state
+        out["block"], out["why"], out["book_error"] = True, "книгу ордерів не вдалося отримати (збій запиту)", True
+        return out
+    asks = book.get("asks") or []
+    bids = book.get("bids") or []
     if not asks:
-        raw = (book or {}).get("raw_best_ask")
+        raw = book.get("raw_best_ask")
         out["block"] = True
         out["why"] = (f"найкраща пропозиція {raw * 100:.1f}¢: результат майже вирішено, вигоди немає" if raw
-                      else "книга ордерів порожня або недоступна")
+                      else "продавців немає: ринок майже вирішений")
         return out
     ask = asks[0][0]
     bid = bids[0][0] if bids else None
@@ -112,6 +115,10 @@ def price_check(book: Optional[dict], p_eff: float, stake_hint: float, hist_wr: 
     if not CFG.pc_on:
         return out
     why = []
+    gap = p_eff - avg
+    if CFG.pc_max_gap > 0 and gap > CFG.pc_max_gap:
+        why.append(f"ринок не згоден з моделлю: модель {p_eff * 100:.0f}%, ринок просить {avg * 100:.0f}¢ "
+                   f"(різниця {gap * 100:.0f} п.п. > {CFG.pc_max_gap * 100:.0f}); найімовірніше, помилка в даних")
     if ask > CFG.pc_max_price_c / 100.0:
         why.append(f"ціна {ask * 100:.0f}¢ вища за ліміт {CFG.pc_max_price_c:g}¢")
     if ev_c < CFG.pc_min_ev_c:

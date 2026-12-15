@@ -100,6 +100,9 @@ def make_app(rt: Optional[Runtime] = None) -> Starlette:
         tfk = request.query_params.get("tf") or next(iter(CFG.tfs))
         return JSONResponse({"tf": tfk, "cells": E.calib.table(tfk), "calibration": E.calib.calibration(tfk)})
 
+    async def api_filters(request: Request):
+        return JSONResponse(E.filters_report())
+
     async def api_risk(request: Request):
         return JSONResponse(risk_report(list(E.wallet.closed), E.wallet.deposit))
 
@@ -128,6 +131,7 @@ def make_app(rt: Optional[Runtime] = None) -> Starlette:
         Route("/api/signals", _protected(api_signals)),
         Route("/api/cells", _protected(api_cells)),
         Route("/api/risk", _protected(api_risk)),
+        Route("/api/filters", _protected(api_filters)),
         Route("/api/history.csv", _protected(api_csv)),
         Route("/api/pause", _protected(api_pause, post=True), methods=["POST"]),
         Route("/api/resume", _protected(api_resume, post=True), methods=["POST"]),

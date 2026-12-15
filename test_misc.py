@@ -76,7 +76,8 @@ def test_acc_gate_strict_mode(monkeypatch):
     assert acc_check(Calib(), TF, 125, 2.2)["block"]
 
 
-def test_price_check_edge_logic():
+def test_price_check_edge_logic(monkeypatch):
+    monkeypatch.setattr(CFG, "pc_max_gap", 0.0)
     cheap = {"asks": [(0.80, 1000)], "bids": [(0.79, 1000)]}
     r = price_check(cheap, 0.97, 20.0)
     assert not r["block"] and r["ev_c"] > 10
@@ -215,7 +216,9 @@ def test_book_message_explains_a_nearly_decided_market():
     r = price_check(b, 0.99, 20.0)
     assert r["block"] and "майже вирішено" in r["why"] and "99.5" in r["why"]
     empty = price_check({"asks": [], "bids": [], "raw_best_ask": None}, 0.99, 20.0)
-    assert empty["block"] and "порожня" in empty["why"]
+    assert empty["block"] and "продавців немає" in empty["why"] and not empty.get("book_error")
+    failed = price_check(None, 0.99, 20.0)
+    assert failed["block"] and failed["book_error"] and "не вдалося отримати" in failed["why"]
 
 
 def test_coinbase_base_level_works_for_thinly_traded_coins():
@@ -232,3 +235,41 @@ def test_coinbase_base_level_works_for_thinly_traded_coins():
     for s in range(-58, 0, 5):                                          # enough ticks: use the 60 s mean like Polymarket's open
         st3.add_cb("DOGE", 0.0470, now=start + s)
     assert st3.cb_level_at("DOGE", start) == pytest.approx(0.0470)
+
+
+def test_price_check_gap_guard(monkeypatch):
+    monkeypatch.setattr(CFG, "pc_max_gap", 0.10)
+    cheap = {"asks": [(0.62, 1000)], "bids": [(0.61, 1000)]}
+    r = price_check(cheap, 0.97, 20.0)
+    assert r["block"] and "ринок не згоден" in r["why"] and r["ev_c"] > 20      # a huge "edge" is the symptom, not the opportunity
+    near = {"asks": [(0.90, 1000)], "bids": [(0.89, 1000)]}
+    assert not price_check(near, 0.97, 20.0)["block"]                           # 7 points apart: fine
+    monkeypatch.setattr(CFG, "pc_max_gap", 0.0)
+    assert not price_check(cheap, 0.97, 20.0)["block"]                          # guard switched off
+
+
+def test_polymarket_client_tells_empty_book_from_failure_and_missing_market():
+    from pm_polymarket import PMClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "gamma-api" in url:
+            if "-123" in url:
+                return httpx.Response(200, json=[{"markets": [{"outcomes": ["Up", "Down"], "clobTokenIds": ["tU", "tD"]}]}])
+            return httpx.Response(200, json=[])                                   # market not found
+        if "clob.polymarket.com/book" in url:
+            if request.url.params.get("token_id") == "tU":
+                return httpx.Response(200, json={"asks": [], "bids": [{"price": "0.97", "size": "10"}]})
+            return httpx.Response(500, json={"error": "boom"})
+        return httpx.Response(404)
+
+    pm = PMClient(httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+    async def go():
+        a = await pm.side_book("BTC", TF, 123, "UP")        # reachable book without sellers
+        b = await pm.side_book("BTC", TF, 123, "DOWN")      # request fails
+        c = await pm.side_book("BTC", TF, 999, "UP")        # no such market
+        return a, b, c
+    a, b, c = asyncio.run(go())
+    assert a is not None and a["asks"] == [] and b is None and c is None
+    assert pm.diag["book_empty"] == 1 and pm.diag["book_err"] == 1 and pm.diag["no_tokens"] == 1

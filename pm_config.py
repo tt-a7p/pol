@@ -4,7 +4,7 @@ import math
 import os
 from typing import Dict, List, Optional
 
-BUILD_TAG = "v2.1-paper"
+BUILD_TAG = "v2.2-paper"
 
 
 def _s(name: str, default: str = "") -> str:
@@ -113,6 +113,9 @@ class Config:
         self.pc_max_price_c = _f("PC_MAX_PRICE_C", 97.0, 1.0, 99.0)
         self.pc_max_spread_c = _f("PC_MAX_SPREAD_C", 6.0, 0.1, 100.0)
         self.pc_max_slip_c = _f("PC_MAX_SLIP_C", 2.0, 0.0, 100.0)
+        # market-disagreement guard: if the market asks much less than our model says, trust the market (0 = off).
+        # Chosen after looking at 70 paper trades (13 had a gap > 10 points: 8 won, net -157 USD), so treat it as a hypothesis to keep testing.
+        self.pc_max_gap = _f("PC_MAX_GAP", 0.10, 0.0, 1.0)
         self.book_ttl = _f("BOOK_TTL_SEC", 1.0, 0.2, 10.0)
         # --- paper wallet and risk ---
         self.deposit = _f("PAPER_DEPOSIT", 1000.0, 10.0, 1e9)
