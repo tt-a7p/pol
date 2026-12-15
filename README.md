@@ -1,4 +1,4 @@
-# Polymarket · сигнальний бот (v2, віртуальний режим)
+# Polymarket · сигнальний бот (v2.2.1, віртуальний режим)
 
 Бот дивиться 5-хвилинні ринки «ціна піде вгору чи вниз» на Polymarket по 7 монетах, рахує ймовірність, фільтрує слабкі
 сигнали, **віртуально** торгує на реальних цінах і книзі ордерів та шле все в Telegram і на веб-панель.
@@ -53,7 +53,11 @@ Render розгортає з Git-репозиторію, тому архів т�
 |---|---|---|
 | `DASHBOARD_PASSWORD` | **так** | пароль до панелі (логін будь-який). Без нього панель вимкнена |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | ні, але бажано | сповіщення, команди і **резервна копія стану** |
-| `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_API_PASSPHRASE` | ні, але бажано | ціна Chainlink, за якою Polymarket рахує результат |
+| `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_API_PASSPHRASE` | ні, але бажано | CLOB L2 credentials для PolyBolt (ціни-орієнтири) |
+
+Також підтримуються назви `POLYMARKET_CLOB_API_KEY`, `POLYMARKET_CLOB_API_SECRET`, `POLYMARKET_CLOB_API_PASSPHRASE` та `CLOB_API_KEY`, `CLOB_API_SECRET`, `CLOB_API_PASSPHRASE`. Якщо задано кілька варіантів, використовується перший непорожній у порядку пріоритету. Потрібна саме одна узгоджена трійка CLOB API credentials з одного гаманця: API key, secret і passphrase. Не використовуйте приватний ключ гаманця, seed phrase або пароль облікового запису. Значення секретів не виводяться в логи; у стартових логах видно лише назву змінної та довжину значення.
+
+Якщо PolyBolt повертає `auth_invalid`, це означає, що сервер відхилив надіслану трійку. Саме оновлення коду не може зробити недійсну/змішану трійку дійсною: перевірте, що всі три значення взяті з одного CLOB API credential set та належать правильному Polygon-гаманцю. Після зміни Environment зробіть **Manual Deploy → Deploy latest commit**. До успішної авторизації бот продовжує працювати на Coinbase fallback, якщо він увімкнений.
 
 4. Натисніть **Deploy**. Коли статус Live, відкрийте URL сервісу, введіть будь-який логін і ваш пароль.
    У Telegram напишіть `/status` і `/help`.

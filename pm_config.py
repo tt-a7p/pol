@@ -4,7 +4,7 @@ import math
 import os
 from typing import Dict, List, Optional
 
-BUILD_TAG = "v2.2-paper"
+BUILD_TAG = "v2.2.1-paper"
 
 
 def _s(name: str, default: str = "") -> str:
@@ -37,8 +37,20 @@ def _list(name: str, default: str) -> List[str]:
 
 
 def clean_cred(v: str) -> str:
-    """API credentials never contain spaces, quotes or line breaks; a copy-paste often adds them."""
-    return "".join(ch for ch in (v or "") if not ch.isspace() and ch not in "\"'")
+    """Trim copy/paste wrapping without silently changing the credential itself."""
+    value = (v or "").strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("\"", "'"):
+        value = value[1:-1].strip()
+    return value
+
+
+def _first_env(*names: str) -> tuple[str, str]:
+    """Return the first non-empty environment value and its variable name."""
+    for name in names:
+        value = os.getenv(name, "") or ""
+        if value.strip():
+            return clean_cred(value), name
+    return "", ""
 
 
 class TF:
@@ -65,9 +77,16 @@ class Config:
         self.tg_chats = [c for c in _list("TELEGRAM_CHAT_ID", "") if c]
         self.tg_on = bool(self.tg_token and self.tg_chats) and _b("TELEGRAM_ENABLED", True)
         # --- price feed credentials (optional: without them Coinbase is used) ---
-        self.pb_key = clean_cred(_s("POLYMARKET_API_KEY") or _s("CLOB_API_KEY"))
-        self.pb_secret = clean_cred(_s("POLYMARKET_API_SECRET") or _s("CLOB_API_SECRET"))
-        self.pb_pass = clean_cred(_s("POLYMARKET_API_PASSPHRASE") or _s("POLYMARKET_PASSPHRASE") or _s("CLOB_API_PASSPHRASE"))
+        self.pb_key, self.pb_key_env = _first_env(
+            "POLYMARKET_CLOB_API_KEY", "POLYMARKET_API_KEY", "CLOB_API_KEY"
+        )
+        self.pb_secret, self.pb_secret_env = _first_env(
+            "POLYMARKET_CLOB_API_SECRET", "POLYMARKET_API_SECRET", "CLOB_API_SECRET"
+        )
+        self.pb_pass, self.pb_pass_env = _first_env(
+            "POLYMARKET_CLOB_API_PASSPHRASE", "POLYMARKET_API_PASSPHRASE",
+            "POLYMARKET_PASSPHRASE", "CLOB_API_PASSPHRASE"
+        )
         self.pb_url = _s("POLYBOLT_URL", "wss://ws-live-v2.polymarket.com/ws")
         self.pb_on = bool(self.pb_key and self.pb_secret and self.pb_pass)
         self.cb_on = _b("COINBASE_FALLBACK", True)

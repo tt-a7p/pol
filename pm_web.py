@@ -213,15 +213,14 @@ async def _start(rt: Runtime):
     if not CFG.dashboard_password and not CFG.allow_no_password:
         log.warning("DASHBOARD_PASSWORD is not set: the dashboard stays disabled (503) until you set it")
     # Safe credential diagnostics: never log credential contents or reversible values.
-    for env_name, cfg_value in (
-        ("POLYMARKET_API_KEY", CFG.pb_key),
-        ("POLYMARKET_API_SECRET", CFG.pb_secret),
-        ("POLYMARKET_API_PASSPHRASE", CFG.pb_pass),
+    for label, env_name, cfg_value in (
+        ("api_key", CFG.pb_key_env, CFG.pb_key),
+        ("api_secret", CFG.pb_secret_env, CFG.pb_secret),
+        ("api_passphrase", CFG.pb_pass_env, CFG.pb_pass),
     ):
-        raw_value = os.getenv(env_name) or ""
         log.info(
-            "PolyBolt env check: %s present=%s raw_len=%d cleaned_len=%d",
-            env_name, bool(raw_value.strip()), len(raw_value), len(cfg_value),
+            "PolyBolt credential check: %s source=%s present=%s length=%d",
+            label, env_name or "missing", bool(cfg_value), len(cfg_value),
         )
     log.info("PolyBolt credential set complete: %s", CFG.pb_on)
     if not CFG.pb_on:
